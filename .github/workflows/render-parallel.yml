@@ -1,0 +1,107 @@
+name: GrowKaz Demo 10s Parallel Render (14 Shards)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  render-shards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PyCairo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-cairo
+      - name: Render Assigned Frame Range
+        run: |
+          TOTAL=300
+          SHARDS=14
+          CHUNK=$(( (TOTAL + SHARDS - 1) / SHARDS ))
+          START=$(( ${{ matrix.shard }} * CHUNK ))
+          END=$(( START + CHUNK - 1 ))
+          if [ $END -ge $TOTAL ]; then END=$((TOTAL - 1)); fi
+          if [ $START -lt $TOTAL ]; then
+            echo "Shard ${{ matrix.shard }} rendering frames $START..$END"
+            python3 - "$START" "$END" << 'EOF'
+          import os, sys, demo_scene as ds
+
+          start, end = int(sys.argv[1]), int(sys.argv[2])
+          os.makedirs(ds.OUT, exist_ok=True)
+          step = 4
+          n_rand = len(range(0, ds.H, step)) * len(range(0, ds.W, step))
+          for _ in range(start * n_rand):
+              ds.random.random()
+
+          for f in range(start, end + 1):
+              s, cx = ds.surf()
+              cx.set_source_rgb(0, 0, 0); cx.paint()
+              if f < 120:
+                  local = f / 30.0
+                  z = 1.00 + 0.035 * ds.ease_out(min(f / 120, 1))
+                  cx.save(); cx.translate(ds.W / 2, ds.H / 2); cx.scale(z, z); cx.translate(-ds.W / 2, -ds.H / 2)
+                  ds.set_night_courtyard(cx); ds.nikhil_sweep(cx, local); ds.dust(cx, 14, local * 6)
+                  cx.restore()
+              elif f < 210:
+                  ds.dadi_warning(cx, (f - 120) / 30.0)
+              else:
+                  ds.kamla_silhouette(cx, (f - 210) / 30.0)
+              ds.vignette(cx, 0.62)
+              ds.grain(cx, 0.03, 4)
+              if f >= ds.NFR - 12:
+                  a = (f - (ds.NFR - 12)) / 12
+                  cx.set_source_rgba(0, 0, 0, a); cx.paint()
+              if 120 <= f < 128:
+                  a = 1 - ((f - 120) / 8)
+                  cx.set_source_rgba(0, 0, 0, a); cx.paint()
+              s.write_to_png(f"{ds.OUT}/f{f:04d}.png")
+              if f % 30 == 0:
+                  print(f"frame {f}/{ds.NFR}")
+          print(f"done {start}..{end}")
+          EOF
+          fi
+      - name: Upload Shard Frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-shard-${{ matrix.shard }}
+          path: demo_frames/f*.png
+          if-no-files-found: ignore
+
+  merge-final:
+    needs: render-shards
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure FFmpeg
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: Download All Shard Frames
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded_shards
+      - name: Assemble growkaz_demo.mp4 & QC Contact Sheet
+        run: |
+          mkdir -p merged_frames
+          find downloaded_shards -name "f*.png" -exec mv -t merged_frames {} +
+          COUNT=$(ls -1 merged_frames/f*.png | wc -l)
+          echo "Total frames collected: $COUNT"
+          test "$COUNT" -eq 300
+          ffmpeg -y -v error -framerate 30 -i merged_frames/f%04d.png \
+            -c:v libx264 -pix_fmt yuv420p -crf 18 growkaz_demo.mp4
+          ffmpeg -y -v error -i merged_frames/f%04d.png \
+            -vf "select='eq(n,0)+eq(n,60)+eq(n,135)+eq(n,165)+eq(n,210)+eq(n,255)',scale=640:-1,tile=3x2" \
+            -frames:v 1 -q:v 2 qc_contact_sheet.jpg
+          ls -lh growkaz_demo.mp4 qc_contact_sheet.jpg
+      - name: Upload Final 1080p Video
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowKaz-Demo-10s
+          path: growkaz_demo.mp4
+      - name: Upload QC Contact Sheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowKaz-Demo-QC-Sheet
+          path: qc_contact_sheet.jpg

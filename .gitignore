@@ -1,0 +1,9 @@
+__pycache__/
+demo_frames/
+out/
+merged_frames/
+downloaded_shards/
+*.pyc
+*.mp4
+*.jpg
+*.png
